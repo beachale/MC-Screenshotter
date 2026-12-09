@@ -58,6 +58,12 @@ PanShot commands are client-side commands. Common examples:
 
 `/panshot clipboard` imports compatible perspective data from the clipboard to automate camera setup.
 
+### WebCoordsFinder projects
+
+Run `/panshot load coordsfinder.wcf` in a world and choose your `.wcf` file. Save the project in WebCoordsFinder with a solved 3D camera and assigned world axes. PanShot starts a single preview using the project's camera position, yaw, pitch, vertical FOV, and image dimensions. The browser loads the embedded screenshot as its reference. If the project has no screenshot, a second picker lets you choose one or skip it.
+
+PanShot uses a saved scan result when the completed search has exactly one match with X, Y, and Z. Otherwise, it starts relative to your whole-block feet coordinates. Click **Change anchor block coordinates?** in chat or enter `/panshot anchorblock <x> <y> <z> [direction]`. After typing `/panshot anchorblock` followed by a space, press Tab to fill in your feet coordinates. Entering the command with no coordinates uses that block directly. The optional direction accepts 0, 90, 180, or 270 degrees and defaults to 0. You can try another result while the preview is running. The scan's error count is separate.
+
 The panorama viewer's **Follow player** option rotates only the browser view toward the player's current position. It preserves the browser's chosen zoom and does not move, attach, or change the perspective of the in-game capture camera.
 
 ## Single-image compression

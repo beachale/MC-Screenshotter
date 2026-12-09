@@ -6,6 +6,7 @@
   "client": [
     "CameraMixin",
     "GameRendererAccessor",
+    "GameRendererProjectionMixin",
     "MinecraftClientAccessor",
     "WindowAccessor"
   ],

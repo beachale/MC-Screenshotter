@@ -175,6 +175,9 @@
 
   let liveBitmap = null;
   let loadedReferenceBitmap = null;
+  let projectReference = null;
+  let usingProjectReference = false;
+  let referenceRequest = 0;
   let compareBitmap = null;
   let adjustedCompareCanvas = null;
   let lastLiveTimestamp = 0;
@@ -306,10 +309,6 @@
     window.requestAnimationFrame(redraw);
   }
 
-  function linearToSrgbUnit(value) {
-    return Math.pow(clamp(value, 0, 1), 1 / 2.2);
-  }
-
   function finiteNumber(value, fallback) {
     const number = Number(value);
     return Number.isFinite(number) ? number : fallback;
@@ -423,15 +422,15 @@
     const imageData = outputContext.getImageData(0, 0, outputCanvas.width, outputCanvas.height);
     const data = imageData.data;
     const exposure = Math.pow(2, evAmount * REFERENCE_MAX_EXPOSURE_STOPS);
+    const channel = new Uint8Array(256);
+    for (let i = 0; i < channel.length; i++) {
+      channel[i] = Math.round(Math.pow(clamp(SRGB_TO_LINEAR[i] * exposure, 0, 1), 1 / 2.2) * 255);
+    }
 
     for (let i = 0; i < data.length; i += 4) {
-      let red = SRGB_TO_LINEAR[data[i]];
-      let green = SRGB_TO_LINEAR[data[i + 1]];
-      let blue = SRGB_TO_LINEAR[data[i + 2]];
-
-      data[i] = Math.round(linearToSrgbUnit(red * exposure) * 255);
-      data[i + 1] = Math.round(linearToSrgbUnit(green * exposure) * 255);
-      data[i + 2] = Math.round(linearToSrgbUnit(blue * exposure) * 255);
+      data[i] = channel[data[i]];
+      data[i + 1] = channel[data[i + 1]];
+      data[i + 2] = channel[data[i + 2]];
     }
 
     outputContext.putImageData(imageData, 0, 0);
@@ -577,6 +576,20 @@
       const state = await response.json();
       lastState = state;
       setReferenceTransform(state.referenceTransform);
+      if (state.projectReference !== projectReference) {
+        const id = state.projectReference;
+        const request = ++referenceRequest;
+        if (id) {
+          const response = await fetch("/project-reference?" + encodeURIComponent(id));
+          if (!response.ok) throw new Error("Could not load project reference.");
+          const bitmap = await createImageBitmap(await response.blob());
+          if (request === referenceRequest) setReferenceBitmap(bitmap, true);
+          else closeBitmap(bitmap);
+        } else if (usingProjectReference) {
+          setReferenceBitmap(null, false);
+        }
+        projectReference = id;
+      }
       if (state.available && state.lastModified > 0 && state.lastModified !== lastLiveTimestamp) {
         lastLiveTimestamp = state.lastModified;
         await loadLiveImage(lastLiveTimestamp);
@@ -621,16 +634,22 @@
     fileInput.click();
   });
 
-  clearCompareButton.addEventListener("click", () => {
+  function setReferenceBitmap(bitmap, fromProject) {
     closeBitmap(loadedReferenceBitmap);
     if (compareBitmap && compareBitmap !== loadedReferenceBitmap) {
       closeBitmap(compareBitmap);
     }
-    loadedReferenceBitmap = null;
+    loadedReferenceBitmap = bitmap;
     compareBitmap = null;
-    adjustedCompareCanvas = null;
+    usingProjectReference = fromProject;
+    rebuildReferenceDisplayImage();
     updateStatusText(null);
     requestRedraw();
+  }
+
+  clearCompareButton.addEventListener("click", () => {
+    ++referenceRequest;
+    setReferenceBitmap(null, false);
   });
 
   fileInput.addEventListener("change", async () => {
@@ -639,22 +658,11 @@
       return;
     }
 
+    const request = ++referenceRequest;
     try {
       const bitmap = await createImageBitmap(file);
-      closeBitmap(loadedReferenceBitmap);
-      if (compareBitmap && compareBitmap !== loadedReferenceBitmap) {
-        closeBitmap(compareBitmap);
-      }
-      loadedReferenceBitmap = bitmap;
-      compareBitmap = createReferenceDisplayImage(loadedReferenceBitmap);
-      rebuildAdjustedCompareCanvas();
-      if (!centerInitialized) {
-        centerX = compareBitmap.width * 0.5;
-        centerY = compareBitmap.height * 0.5;
-        centerInitialized = true;
-      }
-      updateStatusText(null);
-      requestRedraw();
+      if (request === referenceRequest) setReferenceBitmap(bitmap, false);
+      else closeBitmap(bitmap);
     } catch (error) {
       updateStatusText("Reference image error: " + error.message);
     } finally {

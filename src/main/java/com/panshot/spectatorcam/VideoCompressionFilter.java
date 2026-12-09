@@ -8,8 +8,6 @@ import java.awt.image.DataBuffer;
 import java.awt.image.DataBufferInt;
 
 final class VideoCompressionFilter {
-    private static final int MACROBLOCK_SIZE = 16;
-
     private int width;
     private int height;
     private int compressionAmount = -1;
@@ -51,7 +49,6 @@ final class VideoCompressionFilter {
         if (amount > 0) {
             applyArtifacts(pixels, amount, requestedProfile == Profile.OLD_YT);
         }
-        previousFrame = pixels;
         return image;
     }
 
@@ -71,25 +68,56 @@ final class VideoCompressionFilter {
         int maximumTemporalBlend = Math.max(0, amount - (oldYt ? 25 : 35)) / 2;
         int temporalMotionRange = 16 + amount / 2;
 
-        for (int blockY = 0; blockY < height; blockY += MACROBLOCK_SIZE) {
-            int blockHeight = Math.min(MACROBLOCK_SIZE, height - blockY);
-            for (int blockX = 0; blockX < width; blockX += MACROBLOCK_SIZE) {
-                int blockWidth = Math.min(MACROBLOCK_SIZE, width - blockX);
-                compressBlock(
-                    pixels,
-                    blockX,
-                    blockY,
-                    blockWidth,
-                    blockHeight,
-                    chromaBlockSize,
-                    lumaStep,
-                    chromaStep,
-                    smoothing,
-                    maximumTemporalBlend,
-                    temporalMotionRange
-                );
+        for (int cellY = 0; cellY < height; cellY += chromaBlockSize) {
+            int cellBottom = Math.min(height, cellY + chromaBlockSize);
+            for (int cellX = 0; cellX < width; cellX += chromaBlockSize) {
+                int cellRight = Math.min(width, cellX + chromaBlockSize);
+                int lumaTotal = 0;
+                int blueDifferenceTotal = 0;
+                int redDifferenceTotal = 0;
+
+                for (int y = cellY; y < cellBottom; y++) {
+                    int row = y * width;
+                    for (int x = cellX; x < cellRight; x++) {
+                        int color = pixels[row + x];
+                        int value = luma(color);
+                        lumaTotal += value;
+                        blueDifferenceTotal += (color & 0xFF) - value;
+                        redDifferenceTotal += (color >>> 16 & 0xFF) - value;
+                    }
+                }
+
+                int count = (cellRight - cellX) * (cellBottom - cellY);
+                int averageLuma = lumaTotal / count;
+                int blueDifference = quantizeSigned(blueDifferenceTotal / count, chromaStep);
+                int redDifference = quantizeSigned(redDifferenceTotal / count, chromaStep);
+                for (int y = cellY; y < cellBottom; y++) {
+                    int row = y * width;
+                    for (int x = cellX; x < cellRight; x++) {
+                        int offset = row + x;
+                        int sourceLuma = luma(pixels[offset]);
+                        int value = (sourceLuma * (100 - smoothing) + averageLuma * smoothing + 50) / 100;
+                        value = quantize(value, lumaStep);
+
+                        int red = clamp(value + redDifference);
+                        int blue = clamp(value + blueDifference);
+                        int green = clamp((value * 256 - red * 77 - blue * 29 + 75) / 150);
+                        if (previousFrame != null && maximumTemporalBlend > 0) {
+                            int previous = previousFrame[offset];
+                            int motion = Math.abs(sourceLuma - luma(previous));
+                            int temporalBlend = maximumTemporalBlend
+                                * Math.max(0, temporalMotionRange - motion)
+                                / temporalMotionRange;
+                            red = blend(red, previous >>> 16 & 0xFF, temporalBlend);
+                            green = blend(green, previous >>> 8 & 0xFF, temporalBlend);
+                            blue = blend(blue, previous & 0xFF, temporalBlend);
+                        }
+                        pixels[offset] = 0xFF000000 | red << 16 | green << 8 | blue;
+                    }
+                }
             }
         }
+        previousFrame = maximumTemporalBlend > 0 ? pixels : null;
     }
 
     private static void applyOldYtScaling(BufferedImage image, int amount) {
@@ -117,74 +145,6 @@ final class VideoCompressionFilter {
         } finally {
             upscale.dispose();
             reduced.flush();
-        }
-    }
-
-    private void compressBlock(
-        int[] pixels,
-        int blockX,
-        int blockY,
-        int blockWidth,
-        int blockHeight,
-        int cellSize,
-        int lumaStep,
-        int chromaStep,
-        int smoothing,
-        int maximumTemporalBlend,
-        int temporalMotionRange
-    ) {
-        int blockRight = blockX + blockWidth;
-        int blockBottom = blockY + blockHeight;
-        for (int cellY = blockY; cellY < blockBottom; cellY += cellSize) {
-            int cellBottom = Math.min(blockBottom, cellY + cellSize);
-            for (int cellX = blockX; cellX < blockRight; cellX += cellSize) {
-                int cellRight = Math.min(blockRight, cellX + cellSize);
-                int lumaTotal = 0;
-                int blueDifferenceTotal = 0;
-                int redDifferenceTotal = 0;
-                int count = 0;
-
-                for (int y = cellY; y < cellBottom; y++) {
-                    int row = y * width;
-                    for (int x = cellX; x < cellRight; x++) {
-                        int color = pixels[row + x];
-                        int value = luma(color);
-                        lumaTotal += value;
-                        blueDifferenceTotal += (color & 0xFF) - value;
-                        redDifferenceTotal += (color >>> 16 & 0xFF) - value;
-                        count++;
-                    }
-                }
-
-                int averageLuma = lumaTotal / count;
-                int blueDifference = quantizeSigned(blueDifferenceTotal / count, chromaStep);
-                int redDifference = quantizeSigned(redDifferenceTotal / count, chromaStep);
-                for (int y = cellY; y < cellBottom; y++) {
-                    int row = y * width;
-                    for (int x = cellX; x < cellRight; x++) {
-                        int offset = row + x;
-                        int sourceLuma = luma(pixels[offset]);
-                        int value = sourceLuma;
-                        value = (value * (100 - smoothing) + averageLuma * smoothing + 50) / 100;
-                        value = quantize(value, lumaStep);
-
-                        int red = clamp(value + redDifference);
-                        int blue = clamp(value + blueDifference);
-                        int green = clamp((value * 256 - red * 77 - blue * 29 + 75) / 150);
-                        if (previousFrame != null && maximumTemporalBlend > 0) {
-                            int previous = previousFrame[offset];
-                            int motion = Math.abs(sourceLuma - luma(previous));
-                            int temporalBlend = maximumTemporalBlend
-                                * Math.max(0, temporalMotionRange - motion)
-                                / temporalMotionRange;
-                            red = blend(red, previous >>> 16 & 0xFF, temporalBlend);
-                            green = blend(green, previous >>> 8 & 0xFF, temporalBlend);
-                            blue = blend(blue, previous & 0xFF, temporalBlend);
-                        }
-                        pixels[offset] = 0xFF000000 | red << 16 | green << 8 | blue;
-                    }
-                }
-            }
         }
     }
 

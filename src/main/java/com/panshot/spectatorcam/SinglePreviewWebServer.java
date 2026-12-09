@@ -29,6 +29,7 @@ public final class SinglePreviewWebServer {
         server = HttpServer.create(new InetSocketAddress(HOST, 0), 0);
         server.createContext("/", this::handleIndex);
         server.createContext("/api/state", this::handleState);
+        server.createContext("/project-reference", this::handleProjectReference);
         server.createContext("/live-single", this::handleLiveImage);
         server.createContext("/live-single.png", this::handleLiveImage);
         executor = Executors.newFixedThreadPool(2, runnable -> {
@@ -74,7 +75,8 @@ public final class SinglePreviewWebServer {
             referenceTransform = "null";
         }
 
-        String response = "{\"running\":"
+        var image = provider == null ? null : provider.getProjectImage();
+        String response = "{\"projectReference\":" + (image == null ? "null" : "\"" + image.id() + "\"") + ",\"running\":"
             + running
             + ",\"available\":"
             + available
@@ -100,13 +102,30 @@ public final class SinglePreviewWebServer {
 
         StateProvider provider = stateProvider;
         byte[] payload = provider != null ? provider.getLatestImageBytes() : null;
+        sendImage(exchange, payload, detectImageContentType(payload));
+    }
+
+    private void handleProjectReference(HttpExchange exchange) throws IOException {
+        if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+            sendMethodNotAllowed(exchange);
+            return;
+        }
+        var image = stateProvider.getProjectImage();
+        if (image == null || !image.id().toString().equals(exchange.getRequestURI().getQuery())) {
+            sendImage(exchange, null, null);
+            return;
+        }
+        sendImage(exchange, image.bytes(), image.mime());
+    }
+
+    private void sendImage(HttpExchange exchange, byte[] payload, String mime) throws IOException {
         if (payload == null || payload.length == 0) {
             exchange.sendResponseHeaders(404, -1);
             exchange.close();
             return;
         }
 
-        exchange.getResponseHeaders().set("Content-Type", detectImageContentType(payload));
+        exchange.getResponseHeaders().set("Content-Type", mime);
         exchange.getResponseHeaders().set("Cache-Control", "no-store");
         exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
         exchange.sendResponseHeaders(200, payload.length);
@@ -161,5 +180,7 @@ public final class SinglePreviewWebServer {
         long getLatestImageTimestamp();
 
         String getReferenceTransformJson();
+
+        CoordsFinderProject.Reference getProjectImage();
     }
 }
